@@ -18,7 +18,7 @@ async function startClient() {
     puppeteer: {
       headless: true,
       executablePath: executablePath,
-      args: [...chromium.args, '--no-sandbox', '--disable-setuid-sandbox']
+      args: [...chromium.args, '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
     }
   });
 
@@ -67,4 +67,51 @@ app.get('/qr', async (req, res) => {
 app.post('/send', async (req, res) => {
   if (!isReady) return res.status(503).json({ error: 'WhatsApp not ready, scan QR first' });
   const { phone, message } = req.body;
-  if (!phone || !message)
+  if (!phone || !message) return res.status(400).json({ error: 'phone and message required' });
+  try {
+    const chatId = phone.replace('+', '') + '@c.us';
+    const sent = await client.sendMessage(chatId, message);
+    res.json({ success: true, message_id: sent.id._serialized });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/edit', async (req, res) => {
+  if (!isReady) return res.status(503).json({ error: 'WhatsApp not ready' });
+  const { phone, message_id, message } = req.body;
+  try {
+    const chatId = phone.replace('+', '') + '@c.us';
+    const chat = await client.getChatById(chatId);
+    const msgs = await chat.fetchMessages({ limit: 50 });
+    const target = msgs.find(m => m.id._serialized === message_id);
+    if (!target) return res.status(404).json({ error: 'Message not found' });
+    await target.edit(message);
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/delete', async (req, res) => {
+  if (!isReady) return res.status(503).json({ error: 'WhatsApp not ready' });
+  const { phone, message_id } = req.body;
+  try {
+    const chatId = phone.replace('+', '') + '@c.us';
+    const chat = await client.getChatById(chatId);
+    const msgs = await chat.fetchMessages({ limit: 50 });
+    const target = msgs.find(m => m.id._serialized === message_id);
+    if (!target) return res.status(404).json({ error: 'Message not found' });
+    await target.delete(true);
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/', (req, res) => {
+  res.json({ status: isReady ? 'ready' : 'not ready', message: 'WhatsApp service running' });
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`WhatsApp service on port ${PORT}`));
