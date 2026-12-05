@@ -1,0 +1,102 @@
+const express = require('express');
+const { Client, LocalAuth } = require('whatsapp-web.js');
+const qrcode = require('qrcode');
+const qrcodeTerminal = require('qrcode-terminal');
+
+const app = express();
+app.use(express.json());
+
+const client = new Client({
+  authStrategy: new LocalAuth({ dataPath: './auth' }),
+  puppeteer: {
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox']
+  }
+});
+
+let qrCodeData = null;
+let isReady = false;
+
+client.on('qr', (qr) => {
+  qrCodeData = qr;
+  qrcodeTerminal.generate(qr, { small: true });
+  console.log('QR received, scan with WhatsApp');
+});
+
+client.on('ready', () => {
+  isReady = true;
+  console.log('WhatsApp ready ✅');
+});
+
+client.on('authenticated', () => {
+  console.log('Authenticated ✅');
+});
+
+client.on('auth_failure', (msg) => {
+  console.log('Auth failure:', msg);
+});
+
+client.initialize();
+
+app.get('/qr', async (req, res) => {
+  if (isReady) return res.json({ ready: true, message: 'WhatsApp already connected' });
+  if (!qrCodeData) return res.json({ ready: false, message: 'QR not ready yet, wait 10 seconds and refresh' });
+  try {
+    const qrImage = await qrcode.toDataURL(qrCodeData);
+    res.json({ ready: false, qr: qrImage });
+  } catch (e) {
+    res.json({ error: e.message });
+  }
+});
+
+app.post('/send', async (req, res) => {
+  if (!isReady) return res.status(503).json({ error: 'WhatsApp not ready, scan QR first' });
+  const { phone, message } = req.body;
+  if (!phone || !message) return res.status(400).json({ error: 'phone and message required' });
+  try {
+    const chatId = phone.replace('+', '') + '@c.us';
+    const sent = await client.sendMessage(chatId, message);
+    res.json({ success: true, message_id: sent.id._serialized });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/edit', async (req, res) => {
+  if (!isReady) return res.status(503).json({ error: 'WhatsApp not ready' });
+  const { phone, message_id, message } = req.body;
+  try {
+    const chatId = phone.replace('+', '') + '@c.us';
+    const chat = await client.getChatById(chatId);
+    const msgs = await chat.fetchMessages({ limit: 50 });
+    const target = msgs.find(m => m.id._serialized === message_id);
+    if (!target) return res.status(404).json({ error: 'Message not found' });
+    await target.edit(message);
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/delete', async (req, res) => {
+  if (!isReady) return res.status(503).json({ error: 'WhatsApp not ready' });
+  const { phone, message_id } = req.body;
+  try {
+    const chatId = phone.replace('+', '') + '@c.us';
+    const chat = await client.getChatById(chatId);
+    const msgs = await chat.fetchMessages({ limit: 50 });
+    const target = msgs.find(m => m.id._serialized === message_id);
+    if (!target) return res.status(404).json({ error: 'Message not found' });
+    await target.delete(true);
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/', (req, res) => {
+  res.json({ status: isReady ? 'ready' : 'not ready', message: 'WhatsApp service running' });
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`WhatsApp service on port ${PORT}`));
