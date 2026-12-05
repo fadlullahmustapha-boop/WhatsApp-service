@@ -56,6 +56,32 @@ app.post('/delete', async (req,res)=>{
   res.json({success:true});
 });
 
+app.get('/test', (req,res)=>{
+  res.send(`
+    <html><body style="font-family:sans-serif;max-width:400px;margin:40px auto;padding:20px">
+    <h2>WhatsApp Test</h2>
+    <form action="/send-test" method="GET">
+      <p>Phone (with country code):</p>
+      <input name="phone" placeholder="2348012345678" required style="width:100%;padding:10px;margin-bottom:10px">
+      <p>Message:</p>
+      <input name="message" placeholder="Hello from bot" required style="width:100%;padding:10px;margin-bottom:10px">
+      <button style="width:100%;padding:12px;background:#25D366;color:white;border:none;border-radius:8px">Send</button>
+    </form>
+    </body></html>
+  `);
+});
+
+app.get('/send-test', async (req,res)=>{
+  if(!isReady) return res.send('<h1>Not ready — wait small</h1>');
+  const {phone, message} = req.query;
+  if(!phone || !message) return res.send('<h1>Use: /send-test?phone=234...&message=Hello</h1>');
+  try {
+    const jid = phone.replace('+','') + '@s.whatsapp.net';
+    const sent = await sock.sendMessage(jid, {text: message});
+    res.send(`<h1>Sent ✅</h1><p>To: ${phone}</p><p>Message ID: ${sent.key.id}</p><p><a href="/test">Send another</a></p>`);
+  } catch(e){ res.send(`<h1>Error: ${e.message}</h1>`); }
+});
+
 app.get('/', (req,res)=> res.json({status: isReady?'ready':'not ready'}));
 
 app.listen(process.env.PORT||3000, ()=> console.log('running'));
