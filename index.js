@@ -53,6 +53,16 @@ async function startClient() {
 
 startClient();
 
+app.get('/pair', async (req, res) => {
+  const phone = req.query.phone;
+  if (!phone) return res.send('<h1>Use: /pair?phone=2348012345678</h1>');
+  try {
+    const code = await client.requestPairingCode(phone);
+    res.send(`<h1>Your Pairing Code: ${code}</h1><p>Open WhatsApp → Linked Devices → Link a Device → Link with phone number instead → Enter this code</p>`);
+  } catch (e) {
+    res.send(`<h1>Error: ${e.message}</h1>`);
+  }
+});
 app.get('/qr', async (req, res) => {
   if (isReady) return res.send('<h1>WhatsApp already connected ✅</h1>');
   if (!qrCodeData) return res.send('<h1>QR not ready yet, wait 10 seconds and refresh</h1>');
