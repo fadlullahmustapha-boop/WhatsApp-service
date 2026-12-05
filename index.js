@@ -54,11 +54,11 @@ async function startClient() {
 startClient();
 
 app.get('/qr', async (req, res) => {
-  if (isReady) return res.json({ ready: true, message: 'WhatsApp already connected' });
-  if (!qrCodeData) return res.json({ ready: false, message: 'QR not ready yet, wait 10 seconds and refresh' });
+  if (isReady) return res.send('<h1>WhatsApp already connected ✅</h1>');
+  if (!qrCodeData) return res.send('<h1>QR not ready yet, wait 10 seconds and refresh</h1>');
   try {
     const qrImage = await qrcode.toDataURL(qrCodeData);
-    res.json({ ready: false, qr: qrImage });
+    res.send(`<html><body style="text-align:center;font-family:sans-serif"><h2>Scan with WhatsApp</h2><img src="${qrImage}" style="width:300px;height:300px"/><p>Refresh if e expire</p></body></html>`);
   } catch (e) {
     res.json({ error: e.message });
   }
