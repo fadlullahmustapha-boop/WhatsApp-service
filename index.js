@@ -10,7 +10,7 @@ const client = new Client({
   authStrategy: new LocalAuth({ dataPath: './auth' }),
   puppeteer: {
     headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox']
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
   }
 });
 
@@ -34,6 +34,13 @@ client.on('authenticated', () => {
 
 client.on('auth_failure', (msg) => {
   console.log('Auth failure:', msg);
+});
+
+client.on('disconnected', (reason) => {
+  console.log('Disconnected:', reason);
+  isReady = false;
+  qrCodeData = null;
+  client.initialize();
 });
 
 client.initialize();
