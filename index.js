@@ -4,6 +4,9 @@ const qrcode = require('qrcode');
 const pino = require('pino');
 const { MongoClient } = require('mongodb');
 
+console.log('VERSION 2 - MONGO FIX ✅');
+console.log('MONGO_URL exists:', !!process.env.MONGO_URL);
+
 const app = express();
 app.use(express.json());
 let sock, qrCode = null, isReady = false, isStarting = false;
@@ -13,11 +16,12 @@ async function initMongo() {
   if (authCollection) return;
   if (!process.env.MONGO_URL) throw new Error('MONGO_URL not set');
   try {
-    mongoClient = new MongoClient(process.env.MONGO_URL);
+    mongoClient = new MongoClient(process.env.MONGO_URL, { serverSelectionTimeoutMS: 10000 });
     await mongoClient.connect();
     authCollection = mongoClient.db('whatsapp').collection('auth');
     console.log('MongoDB connected ✅');
   } catch (e) {
+    console.log('Mongo connect fail:', e.message);
     mongoClient = null;
     authCollection = null;
     throw e;
@@ -26,6 +30,7 @@ async function initMongo() {
 
 async function useMongoAuthState() {
   await initMongo();
+  if (!authCollection) throw new Error('authCollection still undefined after initMongo');
   const credsDoc = await authCollection.findOne({ _id: 'creds' });
   let creds = credsDoc ? JSON.parse(credsDoc.data, BufferJSON.reviver) : initAuthCreds();
 
@@ -110,6 +115,20 @@ async function start() {
 }
 start();
 
+app.get('/mongo-test', async (req,res)=>{
+  try {
+    if (!process.env.MONGO_URL) return res.send('MONGO_URL NOT SET ❌');
+    const c = new MongoClient(process.env.MONGO_URL, { serverSelectionTimeoutMS: 5000 });
+    await c.connect();
+    const db = c.db('whatsapp');
+    await db.collection('auth').findOne({_id:'test'});
+    await c.close();
+    res.send('MongoDB OK ✅');
+  } catch(e) {
+    res.send(`MongoDB FAIL ❌ : ${e.message}`);
+  }
+});
+
 app.get('/pair', async (req,res)=>{
   const phone = req.query.phone;
   if(!phone) return res.send('<h1>Use: /pair?phone=2348012345678</h1>');
@@ -165,6 +184,6 @@ app.get('/send-test', async (req,res)=>{
   } catch(e){ res.send(`<h1>Error: ${e.message}</h1>`); }
 });
 
-app.get('/', (req,res)=> res.json({status: isReady?'ready':'not ready'}));
+app.get('/', (req,res)=> res.json({status: isReady?'ready':'not ready', mongo: !!authCollection}));
 
 app.listen(process.env.PORT||3000, ()=> console.log('running'));
