@@ -2,52 +2,32 @@ const express = require('express');
 const { default: makeWASocket, fetchLatestBaileysVersion, DisconnectReason, initAuthCreds, BufferJSON } = require('@whiskeysockets/baileys');
 const qrcode = require('qrcode');
 const pino = require('pino');
-const { MongoClient } = require('mongodb');
+const { createClient } = require('@supabase/supabase-js');
 
-console.log('VERSION 2 - MONGO FIX ✅');
-console.log('MONGO_URL exists:', !!process.env.MONGO_URL);
+console.log('VERSION 3 - SUPABASE ✅');
+console.log('SUPABASE_URL exists:', !!process.env.SUPABASE_URL);
 
 const app = express();
 app.use(express.json());
 let sock, qrCode = null, isReady = false, isStarting = false;
 
-let mongoClient, authCollection;
-async function initMongo() {
-  if (authCollection) return;
-  if (!process.env.MONGO_URL) throw new Error('MONGO_URL not set');
-  try {
-    mongoClient = new MongoClient(process.env.MONGO_URL, { serverSelectionTimeoutMS: 10000 });
-    await mongoClient.connect();
-    authCollection = mongoClient.db('whatsapp').collection('auth');
-    console.log('MongoDB connected ✅');
-  } catch (e) {
-    console.log('Mongo connect fail:', e.message);
-    mongoClient = null;
-    authCollection = null;
-    throw e;
-  }
-}
+// Supabase setup
+const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 
-async function useMongoAuthState() {
-  await initMongo();
-  if (!authCollection) throw new Error('authCollection still undefined after initMongo');
-  const credsDoc = await authCollection.findOne({ _id: 'creds' });
-  let creds = credsDoc ? JSON.parse(credsDoc.data, BufferJSON.reviver) : initAuthCreds();
+async function useSupabaseAuthState() {
+  const credsDoc = await supabase.from('auth').select('data').eq('id', 'creds').single();
+  let creds = credsDoc.data ? JSON.parse(credsDoc.data.data, BufferJSON.reviver) : initAuthCreds();
 
   const saveCreds = async () => {
-    await authCollection.updateOne(
-      { _id: 'creds' },
-      { $set: { data: JSON.stringify(creds, BufferJSON.replacer) } },
-      { upsert: true }
-    );
+    await supabase.from('auth').upsert({ id: 'creds', data: JSON.stringify(creds, BufferJSON.replacer) });
   };
 
   const keys = {
     get: async (type, ids) => {
       const data = {};
       await Promise.all(ids.map(async (id) => {
-        const doc = await authCollection.findOne({ _id: `${type}-${id}` });
-        if (doc) data[id] = JSON.parse(doc.data, BufferJSON.reviver);
+        const doc = await supabase.from('auth').select('data').eq('id', `${type}-${id}`).single();
+        if (doc.data) data[id] = JSON.parse(doc.data.data, BufferJSON.reviver);
       }));
       return data;
     },
@@ -57,13 +37,9 @@ async function useMongoAuthState() {
         for (const id in data[type]) {
           const value = data[type][id];
           if (value) {
-            ops.push(authCollection.updateOne(
-              { _id: `${type}-${id}` },
-              { $set: { data: JSON.stringify(value, BufferJSON.replacer) } },
-              { upsert: true }
-            ));
+            ops.push(supabase.from('auth').upsert({ id: `${type}-${id}`, data: JSON.stringify(value, BufferJSON.replacer) }));
           } else {
-            ops.push(authCollection.deleteOne({ _id: `${type}-${id}` }));
+            ops.push(supabase.from('auth').delete().eq('id', `${type}-${id}`));
           }
         }
       }
@@ -78,7 +54,7 @@ async function start() {
   if (isStarting) return;
   isStarting = true;
   try {
-    const { state, saveCreds } = await useMongoAuthState();
+    const { state, saveCreds } = await useSupabaseAuthState();
     const { version } = await fetchLatestBaileysVersion();
     sock = makeWASocket({ version, auth: state, logger: pino({level:'silent'}) });
     sock.ev.on('creds.update', saveCreds);
@@ -92,7 +68,7 @@ async function start() {
         console.log('Connection closed, status:', statusCode, u.lastDisconnect?.error?.message);
         if (statusCode === DisconnectReason.loggedOut) {
           console.log('Logged out - clearing auth, need re-pair');
-          try { await authCollection.deleteMany({}); } catch(e){}
+          try { await supabase.from('auth').delete().neq('id', ''); } catch(e){}
           isStarting = false;
           setTimeout(start, 5000);
           return;
@@ -115,17 +91,14 @@ async function start() {
 }
 start();
 
-app.get('/mongo-test', async (req,res)=>{
+app.get('/supabase-test', async (req,res)=>{
   try {
-    if (!process.env.MONGO_URL) return res.send('MONGO_URL NOT SET ❌');
-    const c = new MongoClient(process.env.MONGO_URL, { serverSelectionTimeoutMS: 5000 });
-    await c.connect();
-    const db = c.db('whatsapp');
-    await db.collection('auth').findOne({_id:'test'});
-    await c.close();
-    res.send('MongoDB OK ✅');
+    if (!process.env.SUPABASE_URL) return res.send('SUPABASE_URL NOT SET ❌');
+    const { error } = await supabase.from('auth').select('id').limit(1);
+    if (error) return res.send(`Supabase FAIL ❌ : ${error.message}`);
+    res.send('Supabase OK ✅');
   } catch(e) {
-    res.send(`MongoDB FAIL ❌ : ${e.message}`);
+    res.send(`Supabase FAIL ❌ : ${e.message}`);
   }
 });
 
@@ -184,6 +157,6 @@ app.get('/send-test', async (req,res)=>{
   } catch(e){ res.send(`<h1>Error: ${e.message}</h1>`); }
 });
 
-app.get('/', (req,res)=> res.json({status: isReady?'ready':'not ready', mongo: !!authCollection}));
+app.get('/', (req,res)=> res.json({status: isReady?'ready':'not ready', supabase: !!process.env.SUPABASE_URL}));
 
 app.listen(process.env.PORT||3000, ()=> console.log('running'));
