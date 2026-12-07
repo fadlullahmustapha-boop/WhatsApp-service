@@ -10,12 +10,18 @@ let sock, qrCode = null, isReady = false, isStarting = false;
 
 let mongoClient, authCollection;
 async function initMongo() {
-  if (mongoClient) return;
+  if (authCollection) return;
   if (!process.env.MONGO_URL) throw new Error('MONGO_URL not set');
-  mongoClient = new MongoClient(process.env.MONGO_URL);
-  await mongoClient.connect();
-  authCollection = mongoClient.db('whatsapp').collection('auth');
-  console.log('MongoDB connected ✅');
+  try {
+    mongoClient = new MongoClient(process.env.MONGO_URL);
+    await mongoClient.connect();
+    authCollection = mongoClient.db('whatsapp').collection('auth');
+    console.log('MongoDB connected ✅');
+  } catch (e) {
+    mongoClient = null;
+    authCollection = null;
+    throw e;
+  }
 }
 
 async function useMongoAuthState() {
