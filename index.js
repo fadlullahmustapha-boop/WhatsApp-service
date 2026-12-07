@@ -1,23 +1,73 @@
 const express = require('express');
-const { default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, fetchLatestBaileysVersion, DisconnectReason, initAuthCreds, BufferJSON } = require('@whiskeysockets/baileys');
 const qrcode = require('qrcode');
 const pino = require('pino');
-const fs = require('fs');
-const path = require('path');
+const { MongoClient } = require('mongodb');
 
 const app = express();
 app.use(express.json());
 let sock, qrCode = null, isReady = false, isStarting = false;
 
-// Use Render Persistent Disk if available, else local auth
-const AUTH_DIR = process.env.PERSIST_DIR ? path.join(process.env.PERSIST_DIR, 'wa_auth') : 'auth';
-console.log('Auth folder:', AUTH_DIR);
+let mongoClient, authCollection;
+async function initMongo() {
+  if (mongoClient) return;
+  if (!process.env.MONGO_URL) throw new Error('MONGO_URL not set');
+  mongoClient = new MongoClient(process.env.MONGO_URL);
+  await mongoClient.connect();
+  authCollection = mongoClient.db('whatsapp').collection('auth');
+  console.log('MongoDB connected ✅');
+}
+
+async function useMongoAuthState() {
+  await initMongo();
+  const credsDoc = await authCollection.findOne({ _id: 'creds' });
+  let creds = credsDoc ? JSON.parse(credsDoc.data, BufferJSON.reviver) : initAuthCreds();
+
+  const saveCreds = async () => {
+    await authCollection.updateOne(
+      { _id: 'creds' },
+      { $set: { data: JSON.stringify(creds, BufferJSON.replacer) } },
+      { upsert: true }
+    );
+  };
+
+  const keys = {
+    get: async (type, ids) => {
+      const data = {};
+      await Promise.all(ids.map(async (id) => {
+        const doc = await authCollection.findOne({ _id: `${type}-${id}` });
+        if (doc) data[id] = JSON.parse(doc.data, BufferJSON.reviver);
+      }));
+      return data;
+    },
+    set: async (data) => {
+      const ops = [];
+      for (const type in data) {
+        for (const id in data[type]) {
+          const value = data[type][id];
+          if (value) {
+            ops.push(authCollection.updateOne(
+              { _id: `${type}-${id}` },
+              { $set: { data: JSON.stringify(value, BufferJSON.replacer) } },
+              { upsert: true }
+            ));
+          } else {
+            ops.push(authCollection.deleteOne({ _id: `${type}-${id}` }));
+          }
+        }
+      }
+      await Promise.all(ops);
+    }
+  };
+
+  return { state: { creds, keys }, saveCreds };
+}
 
 async function start() {
   if (isStarting) return;
   isStarting = true;
   try {
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const { state, saveCreds } = await useMongoAuthState();
     const { version } = await fetchLatestBaileysVersion();
     sock = makeWASocket({ version, auth: state, logger: pino({level:'silent'}) });
     sock.ev.on('creds.update', saveCreds);
@@ -29,22 +79,19 @@ async function start() {
         isReady = false;
         const statusCode = u.lastDisconnect?.error?.output?.statusCode;
         console.log('Connection closed, status:', statusCode, u.lastDisconnect?.error?.message);
-        // 401 = logged out - delete auth, need re-pair
         if (statusCode === DisconnectReason.loggedOut) {
           console.log('Logged out - clearing auth, need re-pair');
-          try { fs.rmSync(AUTH_DIR, {recursive:true, force:true}); } catch(e){}
+          try { await authCollection.deleteMany({}); } catch(e){}
           isStarting = false;
           setTimeout(start, 5000);
           return;
         }
-        // 515 = restart required - restart immediately
         if (statusCode === DisconnectReason.restartRequired) {
           console.log('Restart required - restarting');
           isStarting = false;
           setTimeout(start, 2000);
           return;
         }
-        // Other disconnect - restart after 5s
         isStarting = false;
         setTimeout(start, 5000);
       }
