@@ -4,30 +4,48 @@ const qrcode = require('qrcode');
 const pino = require('pino');
 const { createClient } = require('@supabase/supabase-js');
 
-console.log('VERSION 3 - SUPABASE ✅');
+console.log('VERSION 4 - SUPABASE FIXED ✅');
 console.log('SUPABASE_URL exists:', !!process.env.SUPABASE_URL);
+console.log('SUPABASE_KEY exists:', !!process.env.SUPABASE_KEY);
 
 const app = express();
 app.use(express.json());
 let sock, qrCode = null, isReady = false, isStarting = false;
 
-// Supabase setup
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 
 async function useSupabaseAuthState() {
-  const credsDoc = await supabase.from('auth').select('data').eq('id', 'creds').single();
-  let creds = credsDoc.data ? JSON.parse(credsDoc.data.data, BufferJSON.reviver) : initAuthCreds();
+  const { data: credsDoc, error: credsErr } = await supabase.from('auth').select('data').eq('id', 'creds').single();
+  let creds;
+  if (credsDoc && credsDoc.data) {
+    try {
+      creds = JSON.parse(credsDoc.data, BufferJSON.reviver);
+      console.log('Loaded creds from Supabase ✅');
+    } catch(e) {
+      console.log('Creds parse fail, creating new', e.message);
+      creds = initAuthCreds();
+    }
+  } else {
+    console.log('No creds found, creating new -', credsErr?.message || 'new user');
+    creds = initAuthCreds();
+  }
 
   const saveCreds = async () => {
-    await supabase.from('auth').upsert({ id: 'creds', data: JSON.stringify(creds, BufferJSON.replacer) });
+    try {
+      const { error } = await supabase.from('auth').upsert({ id: 'creds', data: JSON.stringify(creds, BufferJSON.replacer) });
+      if (error) console.log('Save creds FAIL ❌', error.message);
+      else console.log('Save creds OK ✅');
+    } catch(e) { console.log('Save creds error', e.message); }
   };
 
   const keys = {
     get: async (type, ids) => {
       const data = {};
       await Promise.all(ids.map(async (id) => {
-        const doc = await supabase.from('auth').select('data').eq('id', `${type}-${id}`).single();
-        if (doc.data) data[id] = JSON.parse(doc.data.data, BufferJSON.reviver);
+        try {
+          const { data: doc } = await supabase.from('auth').select('data').eq('id', `${type}-${id}`).single();
+          if (doc && doc.data) data[id] = JSON.parse(doc.data, BufferJSON.reviver);
+        } catch(e) {}
       }));
       return data;
     },
@@ -43,7 +61,8 @@ async function useSupabaseAuthState() {
           }
         }
       }
-      await Promise.all(ops);
+      const results = await Promise.all(ops);
+      results.forEach(r => { if (r.error) console.log('Keys set FAIL ❌', r.error.message); });
     }
   };
 
@@ -56,12 +75,24 @@ async function start() {
   try {
     const { state, saveCreds } = await useSupabaseAuthState();
     const { version } = await fetchLatestBaileysVersion();
-    sock = makeWASocket({ version, auth: state, logger: pino({level:'silent'}) });
+    sock = makeWASocket({ 
+      version, 
+      auth: state, 
+      logger: pino({level:'silent'}),
+      printQRInTerminal: false,
+      browser: ['Chrome', '20.0', '1.0'],
+      syncFullHistory: false,
+      markOnlineOnConnect: false
+    });
     sock.ev.on('creds.update', saveCreds);
     sock.ev.on('connection.update', async (u) => {
       console.log('Connection update:', JSON.stringify(u));
       if (u.qr) qrCode = await qrcode.toDataURL(u.qr);
-      if (u.connection === 'open') { isReady = true; qrCode = null; console.log('WhatsApp ready ✅'); }
+      if (u.connection === 'open') { 
+        isReady = true; qrCode = null; 
+        console.log('WhatsApp ready ✅');
+        await saveCreds();
+      }
       if (u.connection === 'close') {
         isReady = false;
         const statusCode = u.lastDisconnect?.error?.output?.statusCode;
@@ -96,7 +127,7 @@ app.get('/supabase-test', async (req,res)=>{
     if (!process.env.SUPABASE_URL) return res.send('SUPABASE_URL NOT SET ❌');
     const { error } = await supabase.from('auth').select('id').limit(1);
     if (error) return res.send(`Supabase FAIL ❌ : ${error.message}`);
-    res.send('Supabase OK ✅');
+    res.send('Supabase OK ✅ - Table auth dey');
   } catch(e) {
     res.send(`Supabase FAIL ❌ : ${e.message}`);
   }
